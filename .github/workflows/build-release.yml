@@ -202,7 +202,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "KYZE ${{ github.ref_name }} — NVIDIA"
-          body_path: .github/RELEASE_NOTES.md
+          generate_release_notes: true
           files: |
             ${{ runner.temp }}\KYZE-*-NVIDIA-windows.zip
             ${{ runner.temp }}\SHA256SUMS.txt
