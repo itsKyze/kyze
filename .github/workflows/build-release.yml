@@ -1,0 +1,208 @@
+name: Build & Release KYZE (Windows x64)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.88"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build KYZE engine (larp -> kyze.exe)
+        shell: pwsh
+        run: |
+          $env:LARP_BUILD = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "1.0" }
+          cargo build --release -p larp
+
+      - name: Download WebView2 & D3D12 Agility SDK NuGet packages
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory "${{ runner.temp }}\wv2"
+          nuget install Microsoft.Direct3D.D3D12 -Version 1.620.2 -OutputDirectory "${{ runner.temp }}\d3d12"
+
+      - name: Download SDL3, Intel XeSS, Streamline, DLSS, FSR, OptiScaler & MFG
+        shell: pwsh
+        run: |
+          $headers = @{ "User-Agent" = "kyze-ci" }
+          function Fetch-LatestAsset([string]$repo, [string]$pattern, [string]$outSubDir) {
+            try {
+              $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+              $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+              if (-not $asset) {
+                $rels = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=5" -Headers $headers
+                foreach ($r in $rels) {
+                  $asset = $r.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+                  if ($asset) { break }
+                }
+              }
+              if (-not $asset) { Write-Warning "No matching asset in $repo ($pattern)"; return }
+              $ext = [IO.Path]::GetExtension($asset.name)
+              $arch = "${{ runner.temp }}\$outSubDir$ext"
+              $dest = "${{ runner.temp }}\$outSubDir"
+              New-Item -ItemType Directory -Force -Path $dest | Out-Null
+              Invoke-WebRequest $asset.browser_download_url -OutFile $arch
+              if ($ext -eq '.zip') {
+                Expand-Archive $arch $dest -Force
+              } else {
+                & 7z x $arch "-o$dest" -y | Out-Null
+              }
+              Write-Host "Fetched $repo -> $($asset.name)"
+            } catch {
+              Write-Warning "Skipped $repo : $_"
+            }
+          }
+
+          Fetch-LatestAsset 'libsdl-org/SDL' 'SDL3-.*-win32-x64\.zip$' 'sdl3'
+          Fetch-LatestAsset 'intel/xess' '\.zip$' 'xess'
+          Fetch-LatestAsset 'NVIDIA-RTX/Streamline' '\.zip$' 'streamline'
+          Fetch-LatestAsset 'NVIDIA/DLSS' '\.zip$' 'dlss'
+          Fetch-LatestAsset 'GPUOpen-LibrariesAndSDKs/FidelityFX-SDK' '\.(zip|7z)$' 'fsr'
+          Fetch-LatestAsset 'optiscaler/OptiScaler' '\.(zip|7z)$' 'optiscaler'
+          Fetch-LatestAsset 'dashdogy/MFG-Unlocker' '\.(zip|7z)$' 'mfg'
+
+      - name: Build KyzeLauncher & run self-test
+        shell: pwsh
+        run: |
+          $wv2Root = Get-ChildItem "${{ runner.temp }}\wv2" -Directory -Filter "Microsoft.Web.WebView2.*" | Select-Object -First 1 -ExpandProperty FullName
+          $libDir = @("lib\net462", "lib\net45", "lib\netcoreapp3.0") |
+            ForEach-Object { Join-Path $wv2Root $_ } |
+            Where-Object { Test-Path (Join-Path $_ "Microsoft.Web.WebView2.Core.dll") } |
+            Select-Object -First 1
+          $nativeDll = Join-Path $wv2Root "runtimes\win-x64\native\WebView2Loader.dll"
+
+          $outDir = "${{ runner.temp }}\launcher-out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item (Join-Path $libDir "Microsoft.Web.WebView2.Core.dll") $outDir
+          Copy-Item (Join-Path $libDir "Microsoft.Web.WebView2.WinForms.dll") $outDir
+          Copy-Item $nativeDll $outDir
+
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vsWhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $csc = Join-Path $vsPath "MSBuild\Current\Bin\Roslyn\csc.exe"
+
+          $dir = "apps\kyze-launcher"
+          $res = "$dir\Resources"
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /out:"$outDir\KyzeLauncher.exe" `
+            /win32icon:"$dir\KyzeLauncher.ico" /win32manifest:"$dir\app.manifest" `
+            /r:"$outDir\Microsoft.Web.WebView2.Core.dll" /r:"$outDir\Microsoft.Web.WebView2.WinForms.dll" `
+            /r:"System.Web.Extensions.dll" /r:"System.Windows.Forms.dll" /r:"System.Drawing.dll" `
+            /r:"System.Management.dll" /r:"System.IO.Compression.dll" /r:"System.IO.Compression.FileSystem.dll" `
+            /res:"$res\base.js,base" /res:"$res\icon.ico,icon" /res:"$res\index.html,index" `
+            /res:"$res\languages.js,languages" /res:"$res\preset1650.ini,preset1650" `
+            /res:"$res\signature.js,signature" /res:"$res\ui.js,ui" `
+            "$dir\Kyze.cs" "$dir\Properties\AssemblyInfo.cs"
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$outDir\KyzeLauncher.exe" --test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble KYZE release folder & ZIP
+        shell: pwsh
+        run: |
+          $stage = "${{ runner.temp }}\package\Kyze"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path "distro\Kyze\*" -Destination $stage -Recurse -Force
+          New-Item -ItemType Directory -Force -Path `
+            "$stage\bin", "$stage\engine", "$stage\engine\D3D12", "$stage\engine\xess", `
+            "$stage\engine\dlss", "$stage\engine\dlss-int8", "$stage\engine\fsr", `
+            "$stage\engine\mfg", "$stage\engine\optiscaler", "$stage\engine\streamline", `
+            "$stage\engine\cache", "$stage\engine\mods", "$stage\engine\plugins", `
+            "$stage\engine\profiles", "$stage\engine\scripts", `
+            "$stage\launcher", "$stage\cache-kyze", "$stage\data\7952987A", "$stage\logs", "$stage\mods" | Out-Null
+
+          $engineBin = @("target\release\kyze.exe", "target\release\larp.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $engineBin) { throw "Engine binary not found in target\release" }
+          Copy-Item $engineBin "$stage\engine\kyze.exe" -Force
+          if (Test-Path "$stage\bin\shader-replace-softrt") {
+            Move-Item "$stage\bin\shader-replace-softrt" "$stage\engine\shader-replace-softrt" -Force
+          }
+
+          $d3dCore = Get-ChildItem "${{ runner.temp }}\d3d12" -Recurse -Filter "D3D12Core.dll" | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if ($d3dCore) { Copy-Item $d3dCore.FullName "$stage\engine\D3D12\D3D12Core.dll" -Force }
+          $d3dLic = Get-ChildItem "${{ runner.temp }}\d3d12" -Recurse -Filter "LICENSE*.txt" | Select-Object -First 1
+          if ($d3dLic) { Copy-Item $d3dLic.FullName "$stage\engine\D3D12\LICENSE.txt" -Force }
+
+          $sdlDll = Get-ChildItem "${{ runner.temp }}\sdl3" -Recurse -Filter "SDL3.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sdlDll) { Copy-Item $sdlDll.FullName "$stage\engine\SDL3.dll" -Force }
+
+          Get-ChildItem "${{ runner.temp }}\xess" -Recurse -Include "libxess.dll","libxess_fg.dll","libxell.dll" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "$stage\engine\xess\" -Force }
+
+          # Streamline & DLSS
+          Get-ChildItem "${{ runner.temp }}\streamline" -Recurse -Include "sl.common.dll","sl.dlss_g.dll","sl.interposer.dll","sl.pcl.dll","sl.reflex.dll","nvngx_dlssg.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch 'debug|dev' } |
+            ForEach-Object { Copy-Item $_.FullName "$stage\engine\streamline\" -Force }
+          Get-ChildItem "${{ runner.temp }}\dlss","${{ runner.temp }}\streamline" -Recurse -Include "nvngx_dlss.dll","nvngx_dlssd.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch 'debug|dev' } |
+            ForEach-Object { Copy-Item $_.FullName "$stage\engine\dlss\" -Force }
+
+          # AMD FidelityFX (FSR)
+          Get-ChildItem "${{ runner.temp }}\fsr" -Recurse -Include "amd_fidelityfx_*.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch 'debug|x86' } |
+            ForEach-Object { Copy-Item $_.FullName "$stage\engine\fsr\" -Force }
+
+          # OptiScaler (ensure nvngx.dll exists if packaged as OptiScaler.dll)
+          if (Test-Path "${{ runner.temp }}\optiscaler") {
+            Get-ChildItem "${{ runner.temp }}\optiscaler" -Recurse -Include "OptiScaler.dll","nvngx.dll","OptiScaler.ini","libxess.dll","amd_fidelityfx_*.dll" -ErrorAction SilentlyContinue |
+              ForEach-Object { Copy-Item $_.FullName "$stage\engine\optiscaler\" -Force }
+            if (-not (Test-Path "$stage\engine\optiscaler\nvngx.dll") -and (Test-Path "$stage\engine\optiscaler\OptiScaler.dll")) {
+              Copy-Item "$stage\engine\optiscaler\OptiScaler.dll" "$stage\engine\optiscaler\nvngx.dll" -Force
+            }
+          }
+
+          # MFGUnlocker
+          Get-ChildItem "${{ runner.temp }}\mfg" -Recurse -Include "MFGUnlocker.dll" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "$stage\engine\mfg\" -Force }
+
+          $outDir = "${{ runner.temp }}\launcher-out"
+          Copy-Item "$outDir\KyzeLauncher.exe" $stage -Force
+          Copy-Item "$outDir\Microsoft.Web.WebView2.Core.dll" $stage -Force
+          Copy-Item "$outDir\Microsoft.Web.WebView2.WinForms.dll" $stage -Force
+          Copy-Item "$outDir\WebView2Loader.dll" $stage -Force
+
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.0.0" }
+          $zipName = "KYZE-$ver-NVIDIA-windows.zip"
+          @(
+            "KYZE Build: $ver"
+            "Commit: $($env:GITHUB_SHA.Substring(0, 7))"
+            "Date (UTC): $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+          ) | Set-Content "$stage\BUILD.txt" -Encoding UTF8
+
+          $zipPath = "${{ runner.temp }}\$zipName"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content "${{ runner.temp }}\SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KYZE-NVIDIA-windows
+          path: |
+            ${{ runner.temp }}\KYZE-*-NVIDIA-windows.zip
+            ${{ runner.temp }}\SHA256SUMS.txt
+
+      - name: Publish GitHub Release (on tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "KYZE ${{ github.ref_name }} — NVIDIA"
+          body_path: .github/RELEASE_NOTES.md
+          files: |
+            ${{ runner.temp }}\KYZE-*-NVIDIA-windows.zip
+            ${{ runner.temp }}\SHA256SUMS.txt
