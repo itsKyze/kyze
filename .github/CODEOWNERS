@@ -1,0 +1,19 @@
+# Default repository owner for itsKyze/kyze
+* @itsKyze
+
+# Build, launcher, worker, and CI configuration
+/.github/ @itsKyze
+/apps/kyze-launcher/ @itsKyze
+/apps/kyze-presence-worker/ @itsKyze
+**/.cargo/ @itsKyze
+**/Cargo.toml @itsKyze
+/Cargo.lock @itsKyze
+**/build.rs @itsKyze
+*.bat @itsKyze
+*.cmd @itsKyze
+*.ps1 @itsKyze
+
+# Shader & pipeline changes
+/crates/larp-shader/ @itsKyze
+/crates/larp-gpu/ @itsKyze
+/shaders/ @itsKyze

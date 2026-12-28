@@ -1,0 +1,23 @@
+/target
+**/*.rs.bk
+apps/kyze-launcher/bin/
+apps/kyze-launcher/obj/
+apps/kyze-presence-worker/.wrangler/
+apps/kyze-presence-worker/node_modules/
+
+# Never commit personal data, secrets, or copyrighted game files
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*cookie*
+*token*
+*secret*
+*credential*
+game-dir.txt
+/cache/
+/logs/
+/data/
+*.log
+*.zip

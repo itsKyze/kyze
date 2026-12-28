@@ -1,0 +1,88 @@
+name: KYZE CI Checks
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/RELEASE_NOTES.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kyze-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.88"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check KYZE engine & run unit tests
+        shell: pwsh
+        run: |
+          $env:LARP_BUILD = "ci"
+          cargo check -p larp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p larp-core -p larp-overlay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check KyzeLauncher JS syntax
+        shell: pwsh
+        run: |
+          foreach ($f in @("base.js", "languages.js", "signature.js", "ui.js")) {
+            node --check "apps/kyze-launcher/Resources/$f"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build KyzeLauncher & run self-test
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory "${{ runner.temp }}\wv2"
+          $wv2Root = Get-ChildItem "${{ runner.temp }}\wv2" -Directory -Filter "Microsoft.Web.WebView2.*" | Select-Object -First 1 -ExpandProperty FullName
+          $libDir = @("lib\net462", "lib\net45", "lib\netcoreapp3.0") |
+            ForEach-Object { Join-Path $wv2Root $_ } |
+            Where-Object { Test-Path (Join-Path $_ "Microsoft.Web.WebView2.Core.dll") } |
+            Select-Object -First 1
+          $nativeDll = Join-Path $wv2Root "runtimes\win-x64\native\WebView2Loader.dll"
+
+          $outDir = "${{ runner.temp }}\launcher-ci"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item (Join-Path $libDir "Microsoft.Web.WebView2.Core.dll") $outDir
+          Copy-Item (Join-Path $libDir "Microsoft.Web.WebView2.WinForms.dll") $outDir
+          Copy-Item $nativeDll $outDir
+
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vsWhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $csc = Join-Path $vsPath "MSBuild\Current\Bin\Roslyn\csc.exe"
+
+          $dir = "apps\kyze-launcher"
+          $res = "$dir\Resources"
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /out:"$outDir\KyzeLauncher.exe" `
+            /win32icon:"$dir\KyzeLauncher.ico" /win32manifest:"$dir\app.manifest" `
+            /r:"$outDir\Microsoft.Web.WebView2.Core.dll" /r:"$outDir\Microsoft.Web.WebView2.WinForms.dll" `
+            /r:"System.Web.Extensions.dll" /r:"System.Windows.Forms.dll" /r:"System.Drawing.dll" `
+            /r:"System.Management.dll" /r:"System.IO.Compression.dll" /r:"System.IO.Compression.FileSystem.dll" `
+            /res:"$res\base.js,base" /res:"$res\icon.ico,icon" /res:"$res\index.html,index" `
+            /res:"$res\languages.js,languages" /res:"$res\preset1650.ini,preset1650" `
+            /res:"$res\signature.js,signature" /res:"$res\ui.js,ui" `
+            "$dir\Kyze.cs" "$dir\Properties\AssemblyInfo.cs"
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$outDir\KyzeLauncher.exe" --test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
