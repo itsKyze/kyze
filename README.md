@@ -1,5 +1,8 @@
 # KYZE
 
+> **Branch: `kyze-1.0.0`** — Frozen release line for **KYZE 1.0.0** (v1.1.6 engine core). Only critical bug fixes land here.
+> **الفرع: `kyze-1.0.0`** — فرع خط الإصدار المجمّد لـ **KYZE 1.0.0** (نواة المحرك `v1.1.6`). تُدمج فيه إصلاحات الأعطال الحرجة فقط.
+
 > **(NOTE: THIS BUILD WAS TESTED AND TUNED FOR: NVIDIA GeForce GTX 1650 4 GB, AMD Ryzen 5 5600G, 16 GB DDR4 RAM, Windows 10 Build 19045)**
 > **(ملاحظة: تم اختبار وضبط هذا البناء خصيصاً على: NVIDIA GeForce GTX 1650 4 GB، AMD Ryzen 5 5600G، 16 GB DDR4 RAM، Windows 10 Build 19045)**
 
