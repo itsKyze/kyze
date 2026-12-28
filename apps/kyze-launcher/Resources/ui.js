@@ -630,7 +630,9 @@ function update() {
       )
     : H.warning || "";
   if ($("elapsed"))
-    $("elapsed").textContent = H.seconds >= 1 ? "◷ " + label16(H.seconds) : "";
+    $("elapsed").textContent = H.playing && H.sessionSeconds > 0
+      ? "◷ " + label16(H.seconds) + " (" + fmtClock(H.sessionSeconds) + ")"
+      : H.seconds >= 1 ? "◷ " + label16(H.seconds) : "";
   if ($("ram1")) {
     $("ram1").textContent = gb(H.mem);
     $("ram2").textContent = gb(H.portMem);
@@ -809,32 +811,13 @@ async function click(b) {
       if (ready()) await navigate("home");
       return;
     case "play":
-      show(
-        nameOf("home"),
-        "<p>" +
-          L("Run scripts from trusted installations only.") +
-          "</p><pre>" +
-          esc(P.root + "\\kyze.cmd" + (P.intro ? " -Intro" : "")) +
-          "</pre>" +
-          (P.minimize === "ask"
-            ? "<p>" + L("Minimize to tray when playing?") + "</p>"
-            : ""),
-        P.minimize === "ask"
-          ? [
-              back(),
-              button("start", L("No")),
-              button("startMin", L("Yes"), "play", "primary"),
-            ]
-          : [
-              back(),
-              button(
-                P.minimize === "yes" ? "startMin" : "start",
-                nameOf("home"),
-                "play",
-                "primary"
-              ),
-            ]
+      load(
+        await api("start", {
+          yes: P.minimize !== "no",
+        })
       );
+      close();
+      render();
       return;
     case "start":
     case "startMin":

@@ -90,7 +90,7 @@ pub(crate) struct Panel {
 
 /// A cell of the grid: the smoothed glyph (10 x 18) and a pixel of space on either side.
 pub(crate) const CELL: f32 = 12.0;
-const GLYPH: f32 = 18.0;
+pub(crate) const GLYPH: f32 = 18.0;
 pub(crate) const TITLE: f32 = 34.0;
 pub(crate) const RULE: f32 = 12.0;
 
@@ -141,9 +141,9 @@ impl Panel {
                     c.fill(r, t.line);
                 }
                 Band::Selected => {
-                    let r = rect(&c, left / 2.0, y, width - left / 2.0, bottom);
-                    c.surface(r, t.surface.mix(t.accent, 0.2));
-                    let r = rect(&c, left / 2.0, y, left / 2.0 + 3.0, bottom);
+                    let r = rect(&c, left / 2.0, y + 1.0, width - left / 2.0, bottom - 1.0);
+                    c.surface(r, t.surface.mix(t.accent, 0.24));
+                    let r = rect(&c, left / 2.0, y + 3.0, left / 2.0 + 3.0, bottom - 3.0);
                     c.fill(r, t.accent);
                 }
                 Band::Rule => {
@@ -205,26 +205,36 @@ impl Panel {
             }
             y = bottom;
         }
-        for r in [
-            rect(&c, 0.0, 0.0, width, 1.0), rect(&c, 0.0, height - 1.0, width, height),
-            rect(&c, 0.0, 0.0, 1.0, height), rect(&c, width - 1.0, 0.0, width, height),
-        ] {
-            c.fill(r, t.line_strong);
+        // Soft rounded outer corners (clip corners cleanly to transparent).
+        let corner = (6.0 * c.scale()).round() as i32;
+        if corner > 1 {
+            c.round_corners(corner, t.line_strong, t.accent);
+        } else {
+            for r in [
+                rect(&c, 0.0, 0.0, width, 1.0), rect(&c, 0.0, height - 1.0, width, height),
+                rect(&c, 0.0, 0.0, 1.0, height), rect(&c, width - 1.0, 0.0, width, height),
+            ] {
+                c.fill(r, t.line_strong);
+            }
+            let r = rect(&c, 1.0, 1.0, width - 1.0, 3.0);
+            c.fill(r, t.accent);
         }
-        let r = rect(&c, 1.0, 1.0, width - 1.0, 3.0);
-        c.fill(r, t.accent);
         c.finish()
     }
 }
 
+pub(crate) fn font_glyph(ch: char) -> [[bool; 10]; 18] {
+    font::glyph(ch)
+}
+
 /// `text` with what the font does not have written with what it has.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.replace('×', "x").replace('°', " deg").replace('…', "...").replace('’', "'")
 }
 
 /// A glyph's pixels are laid over the picture by how much of each of the picture's they cover, so
 /// text keeps its shape at a scale that is not whole.
-fn glyph(c: &mut Canvas, ch: char, at: Point, big: f32, colour: Rgb) {
+pub(crate) fn glyph(c: &mut Canvas, ch: char, at: Point, big: f32, colour: Rgb) {
     if ch == ' ' {
         return;
     }
@@ -303,7 +313,8 @@ mod tests {
         for scale in [0.5, 0.75, 1.0, 1.333, 2.0] {
             let p = panel.draw(&Theme::EMBER, scale, 100);
             assert_eq!((p.width, p.height), ((size.width * scale).round() as u32, (size.height * scale).round() as u32));
-            assert!(p.alpha.iter().all(|&a| a == 255));
+            // Rounded outer corners clip to 0; everything inside is fully opaque at opacity 100.
+            assert!(p.alpha.iter().all(|&a| a == 255 || a == 0));
             // The border is whole on every side.
             let at = |x: u32, y: u32| p.pixels[(y * p.width + x) as usize];
             for (x, y) in [(0, p.height / 2), (p.width - 1, p.height / 2), (p.width / 2, p.height - 1)] {
