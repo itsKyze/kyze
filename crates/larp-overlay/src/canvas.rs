@@ -64,6 +64,172 @@ impl Canvas {
         self.scale
     }
 
+    pub(crate) fn width_px(&self) -> u32 {
+        self.width
+    }
+
+    pub(crate) fn height_px(&self) -> u32 {
+        self.height
+    }
+
+    pub(crate) fn clear_px(&mut self, x: i32, y: i32) {
+        if (0..self.width as i32).contains(&x) && (0..self.height as i32).contains(&y) {
+            let i = y as usize * self.width as usize + x as usize;
+            self.pixels[i] = [0, 0, 0];
+            self.alpha[i] = 0;
+        }
+    }
+
+    pub(crate) fn set_border_px(&mut self, x: i32, y: i32, colour: Rgb, cov: f32) {
+        if (0..self.width as i32).contains(&x) && (0..self.height as i32).contains(&y) {
+            let i = y as usize * self.width as usize + x as usize;
+            let a = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+            self.pixels[i] = premultiply(colour, a);
+            self.alpha[i] = a;
+        }
+    }
+
+    pub(crate) fn blend_premul(&mut self, x: i32, y: i32, colour: Rgb, src_a: f32) {
+        if (0..self.width as i32).contains(&x) && (0..self.height as i32).contains(&y) {
+            let a = src_a.clamp(0.0, 1.0);
+            if a <= 0.0 {
+                return;
+            }
+            let i = y as usize * self.width as usize + x as usize;
+            let dst = self.pixels[i];
+            let da = f32::from(self.alpha[i]) / 255.0;
+            let out_a = a + da * (1.0 - a);
+            self.pixels[i] = std::array::from_fn(|k| {
+                (f32::from(colour.0[k]) * a + f32::from(dst[k]) * (1.0 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            });
+            self.alpha[i] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.opacity
+    }
+
+    /// Smoothly filled rounded rectangle. `alpha_mul` is 0.0..=1.0 (multiplies panel opacity if `panel_alpha` is true, or 255 if false).
+    pub(crate) fn fill_rounded(&mut self, rect: Rect, radius: f32, colour: Rgb, alpha_mul: f32, opaque: bool) {
+        let s = self.scale;
+        let x0 = (rect.x * s).floor().max(0.0) as i32;
+        let y0 = (rect.y * s).floor().max(0.0) as i32;
+        let x1 = (rect.right() * s).ceil().min(self.width as f32) as i32;
+        let y1 = (rect.bottom() * s).ceil().min(self.height as f32) as i32;
+        let r = (radius * s).max(0.0).min((rect.width * s * 0.5).min(rect.height * s * 0.5));
+        let target_a = if opaque {
+            (alpha_mul.clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            (alpha_mul.clamp(0.0, 1.0) * f32::from(self.opacity)).round() as u8
+        };
+        let rx0 = rect.x * s;
+        let ry0 = rect.y * s;
+        let rx1 = rect.right() * s;
+        let ry1 = rect.bottom() * s;
+        let w = self.width as i32;
+        for py in y0..y1 {
+            let cy_p = py as f32 + 0.5;
+            let dy = if cy_p < ry0 + r {
+                ry0 + r - cy_p
+            } else if cy_p > ry1 - r {
+                cy_p - (ry1 - r)
+            } else {
+                0.0
+            };
+            for px in x0..x1 {
+                let cx_p = px as f32 + 0.5;
+                let dx = if cx_p < rx0 + r {
+                    rx0 + r - cx_p
+                } else if cx_p > rx1 - r {
+                    cx_p - (rx1 - r)
+                } else {
+                    0.0
+                };
+                let cov = if r <= 0.5 || (dx == 0.0 && dy == 0.0) {
+                    1.0
+                } else {
+                    (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+                };
+                if cov <= 0.0 {
+                    continue;
+                }
+                let i = (py * w + px) as usize;
+                let src = if opaque { colour.0 } else { premultiply(colour, target_a) };
+                if cov >= 1.0 && (opaque && target_a == 255) {
+                    self.pixels[i] = src;
+                    self.alpha[i] = 255;
+                } else {
+                    let a_eff = cov * (f32::from(target_a) / 255.0);
+                    let dst = self.pixels[i];
+                    let da = f32::from(self.alpha[i]) / 255.0;
+                    let out_a = a_eff + da * (1.0 - a_eff);
+                    self.pixels[i] = std::array::from_fn(|k| {
+                        (f32::from(colour.0[k]) * a_eff + f32::from(dst[k]) * (1.0 - a_eff))
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    });
+                    self.alpha[i] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    /// Crisp anti-aliased rounded rectangle border.
+    pub(crate) fn stroke_rounded(&mut self, rect: Rect, radius: f32, colour: Rgb, thickness: f32) {
+        let s = self.scale;
+        let x0 = (rect.x * s).floor().max(0.0) as i32;
+        let y0 = (rect.y * s).floor().max(0.0) as i32;
+        let x1 = (rect.right() * s).ceil().min(self.width as f32) as i32;
+        let y1 = (rect.bottom() * s).ceil().min(self.height as f32) as i32;
+        let r = (radius * s).max(0.0).min((rect.width * s * 0.5).min(rect.height * s * 0.5));
+        let t = (thickness * s).max(1.0);
+        let rx0 = rect.x * s;
+        let ry0 = rect.y * s;
+        let rx1 = rect.right() * s;
+        let ry1 = rect.bottom() * s;
+        let w = self.width as i32;
+        for py in y0..y1 {
+            let cy_p = py as f32 + 0.5;
+            let dy = if cy_p < ry0 + r {
+                ry0 + r - cy_p
+            } else if cy_p > ry1 - r {
+                cy_p - (ry1 - r)
+            } else {
+                0.0
+            };
+            let ey = (cy_p - ry0).min(ry1 - cy_p);
+            for px in x0..x1 {
+                let cx_p = px as f32 + 0.5;
+                let dx = if cx_p < rx0 + r {
+                    rx0 + r - cx_p
+                } else if cx_p > rx1 - r {
+                    cx_p - (rx1 - r)
+                } else {
+                    0.0
+                };
+                let ex = (cx_p - rx0).min(rx1 - cx_p);
+                let cov = if dx > 0.0 && dy > 0.0 {
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let outer = (r + 0.5 - dist).clamp(0.0, 1.0);
+                    let inner = (dist - (r - t) + 0.5).clamp(0.0, 1.0);
+                    outer.min(inner)
+                } else if ey <= t || ex <= t {
+                    let d = ex.min(ey);
+                    (d + 0.5).clamp(0.0, 1.0).min((t - d + 0.5).clamp(0.0, 1.0))
+                } else {
+                    0.0
+                };
+                if cov > 0.0 {
+                    let i = (py * w + px) as usize;
+                    paint(&mut self.pixels[i], &mut self.alpha[i], colour, 255, cov);
+                }
+            }
+        }
+    }
+
     /// The nearest pixel boundary, in design units.
     pub fn snap(&self, v: f32) -> f32 {
         let snapped = (v * self.scale).round() / self.scale;
@@ -96,6 +262,59 @@ impl Canvas {
                 let row = y * self.width as usize;
                 self.pixels[row + x0..row + x1].fill(pixel);
                 self.alpha[row + x0..row + x1].fill(alpha);
+            }
+        }
+    }
+
+    /// Draws a rounded 1px hairline border, a subtle top accent bar, and clears pixels
+    /// outside the rounded corner radius (VODKA/KYZE card style).
+    pub(crate) fn round_corners(&mut self, radius: i32, border: Rgb, accent: Rgb) {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let r = radius.min(w / 2).min(h / 2).max(1);
+        let rf = r as f32;
+        let stroke = (self.scale).round().max(1.0) as i32;
+        let accent_h = (2.0 * self.scale).round().max(2.0) as i32;
+
+        for y in 0..h {
+            for x in 0..w {
+                // Distance to inner corner box
+                let cx = if x < r {
+                    rf - (x as f32 + 0.5)
+                } else if x >= w - r {
+                    (x as f32 + 0.5) - (w - r) as f32
+                } else {
+                    0.0
+                };
+                let cy = if y < r {
+                    rf - (y as f32 + 0.5)
+                } else if y >= h - r {
+                    (y as f32 + 0.5) - (h - r) as f32
+                } else {
+                    0.0
+                };
+                let dist = (cx * cx + cy * cy).sqrt();
+                let idx = (y * w + x) as usize;
+                if cx > 0.0 && cy > 0.0 && dist > rf {
+                    self.pixels[idx] = [0, 0, 0];
+                    self.alpha[idx] = 0;
+                } else if (cx > 0.0 && cy > 0.0 && dist >= rf - stroke as f32)
+                    || x < stroke
+                    || x >= w - stroke
+                    || y < stroke
+                    || y >= h - stroke
+                {
+                    let col = if y < accent_h + stroke && x >= r && x < w - r {
+                        accent
+                    } else {
+                        border
+                    };
+                    self.pixels[idx] = col.0;
+                    self.alpha[idx] = 255;
+                } else if y >= stroke && y < stroke + accent_h && x >= r && x < w - r {
+                    self.pixels[idx] = accent.0;
+                    self.alpha[idx] = 255;
+                }
             }
         }
     }

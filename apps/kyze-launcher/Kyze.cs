@@ -845,6 +845,7 @@ internal class Kyze : ApplicationContext
 				attached = (this.window != IntPtr.Zero && Kyze.IsWindow(this.window)),
 				active = this.activeCount,
 				seconds = this.prefs.seconds,
+				sessionSeconds = (this.GameLive() && this.duration.IsRunning) ? (int)this.duration.Elapsed.TotalSeconds : 0,
 				playing = this.GameLive(),
 				busy = this.Busy,
 				warning = this.warning,
@@ -1105,10 +1106,6 @@ internal class Kyze : ApplicationContext
 	}
 	private void MonitorGame()
 	{
-		if (!this.Busy)
-		{
-			return;
-		}
 		if (this.gameProc == null)
 		{
 			foreach (Process process in Process.GetProcessesByName("kyze"))
@@ -1116,17 +1113,25 @@ internal class Kyze : ApplicationContext
 				try
 				{
 					string procFile = process.MainModule.FileName;
-					if (process.StartTime >= this.launchTime.AddSeconds(-1.0) &&
-						(string.Equals(procFile, this.Port("engine\\kyze.exe"), StringComparison.OrdinalIgnoreCase) ||
-						 string.Equals(procFile, this.Port("bin\\kyze.exe"), StringComparison.OrdinalIgnoreCase)))
+					bool ours = string.Equals(procFile, this.Port("engine\\kyze.exe"), StringComparison.OrdinalIgnoreCase) ||
+						string.Equals(procFile, this.Port("bin\\kyze.exe"), StringComparison.OrdinalIgnoreCase);
+					if (ours && !process.HasExited)
 					{
+						bool launchedByUs = this.script != null;
 						this.gameProc = process;
 						this.StopProbe();
 						this.BeginBranding();
+						double already = Math.Max(0.0, (DateTime.Now - process.StartTime).TotalSeconds);
 						this.initial = (this.lastSave = this.prefs.seconds);
+						if (!launchedByUs)
+						{
+							this.launchTime = process.StartTime;
+							this.initial = Math.Max(0.0, this.prefs.seconds - already);
+							this.lastSave = this.prefs.seconds;
+						}
 						this.duration.Restart();
 						this.Note("▶ kyze.exe");
-						if (this.shell != null && !this.shell.IsDisposed && this.shell.Visible)
+						if (launchedByUs && this.shell != null && !this.shell.IsDisposed && this.shell.Visible)
 						{
 							this.shell.Hide();
 						}
@@ -1138,7 +1143,7 @@ internal class Kyze : ApplicationContext
 				}
 				process.Dispose();
 			}
-			if (this.gameProc == null && (this.script.HasExited || (DateTime.Now - this.launchTime).TotalMinutes > 2.0))
+			if (this.gameProc == null && this.script != null && (this.script.HasExited || (DateTime.Now - this.launchTime).TotalMinutes > 2.0))
 			{
 				this.Finish("FAILED");
 				return;
@@ -3131,14 +3136,22 @@ internal class Kyze : ApplicationContext
 			var activity = new
 			{
 				details = (this.prefs.lang == "ar") ? "يلعب عبر KyzeLauncher" : "Playing on KyzeLauncher",
-				state = "KYZE 1.0",
 				timestamps = new
 				{
 					start = (long)(this.launchTime.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds
 				},
 				assets = new
 				{
-					large_image = "gta_vi"
+					large_image = "gta_vi",
+					large_text = "Grand Theft Auto VI · KYZE"
+				},
+				buttons = new[]
+				{
+					new
+					{
+						label = "GitHub",
+						url = "https://github.com/itsKyze/kyze"
+					}
 				}
 			};
 			Kyze.PipeSend(pipe, 1, new

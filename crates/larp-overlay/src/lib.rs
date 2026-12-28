@@ -13,6 +13,7 @@
 pub mod canvas;
 mod classic;
 pub mod geometry;
+mod glass;
 pub mod notice;
 pub mod perf;
 pub mod settings;
